@@ -58,7 +58,10 @@ function statsOf(s){
  Lw = pontos selvagens + pontos de mutação */
 function statValue(s, i, w, m, d, origem, te, ib, noTm){
   const raw = s.st[i]; if(!raw) return null;
-  const [B,Iw,Id,Ta,Tm] = raw;
+  let [B,Iw,Id,Ta,Tm] = raw;
+  // Comida no ASA: o bônus de domesticação entra como +Tm fixo (aditivo), não como multiplicador.
+  // É a regra "SwitchFoodTaTm" do ARK Smart Breeding (ex.: Zuffin 1200×1,4 + 0,15 = 1680,15 → 1680,2 na tela).
+  if(i===4 && Ta===0 && Tm>0){ Ta=Tm; Tm=0; }
   const [TaM,TmM,IdM,IwM] = mult(i);
   const Lw = (w||0)+(m||0);
   let v = B*(1+Lw*Iw*IwM);
