@@ -1,6 +1,7 @@
 # Atualizar os dados das espécies (ARK Smart Breeding)
 
-Os dados vêm do repositório do ARK Smart Breeding (`ARKBreedingStats/json/values/values.json` e `ASA-values.json`).
+Os dados vêm do **Obelisk** (`arkutils/Obelisk`, pasta `data/asb/`: `values.json` e `ASA-values.json`). É de lá que o ARK Smart Breeding
+baixa as atualizações; o repositório do próprio ASB (`ARKBreedingStats/json/values/`) costuma ficar para trás.
 
 1. Baixe os dois arquivos novos e o `ASA-values.json` da versão anterior (histórico do repositório do ASB).
 2. `python3 -I ferramentas/gerar_especies.py values.json ASA-values.json novo.json` gera todas as espécies no formato do app
