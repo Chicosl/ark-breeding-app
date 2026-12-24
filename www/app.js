@@ -498,9 +498,23 @@ function parseOcr(res, ctx){
   // ---------- card do cryopod: só ícones ----------
   o._modo="cryopod";
   const items=[];
-  for(const l of L){
-    if(/cryopod|charge|throw|weight:|recharge|mutation/i.test(l.t)) continue;
-    for(const v of pairsIn(l.t)) items.push({v, x:l.x, y:l.y, cx:l.cx, cy:l.cy, pct:false});
+  // par quebrado em dois pedaços na mesma altura ("6591.9 /" + "6600.0"): junta antes de ler
+  const LL=L.map(l=>({...l}));
+  for(const l of LL){ if(l._used || !/[\/|]\s*$/.test(l.t)) continue;
+    const nx=LL.filter(z=>z!==l && !z._used && Math.abs(z.cy-l.cy)<l.h*0.7 && z.x>=l.x+l.w-4 && z.x-(l.x+l.w)<l.h*4 && /^\s*[0-9A-Za-z.,|!]+\s*$/.test(z.t)).sort((a,b)=>a.x-b.x)[0];
+    if(nx){ l.t=l.t+" "+nx.t; l.w=nx.x+nx.w-l.x; l.cx=l.x+l.w/2; nx._used=true; } }
+  // lê "atual / máximo" corrigindo letras no lugar de dígitos ("66OO.O" -> 6600.0)
+  const pairsFix=t=>{ const out=[]; const re=/([0-9A-Za-z.,|!]+)\s*\/\s*([0-9A-Za-z.,|!]+)/g; let m;
+    while((m=re.exec(t))){ if(!/\d/.test(m[1]+m[2])) continue;
+      const cur=ocrCands(m[1],false), mx=ocrCands(m[2],false); if(!mx.length) continue;
+      const c0=cur.length?parseFloat(cur[0].v):null;
+      const ok=mx.filter(z=>c0==null || parseFloat(z.v)>=c0-0.05);
+      const best=(ok.length?ok:mx)[0]; out.push({v:best.v, cost:best.cost}); }
+    return out; };
+  for(const l of LL){
+    if(l._used) continue;
+    if(/cryopod|charge|carga|throw|lan[cç]ar|weight:|peso:|recharge|criofridge|mutation/i.test(l.t)) continue;
+    for(const pv of pairsFix(l.t)) items.push({v:pv.v, cost:pv.cost, x:l.x, y:l.y, cx:l.cx, cy:l.cy, pct:false});
     if(/%\s*[-–]/.test(l.t)) continue; // linha da impressão
     for(const v of pctsIn(l.t)) items.push({v, x:l.x, y:l.y, cx:l.cx, cy:l.cy, pct:true});
   }
@@ -517,7 +531,7 @@ function parseOcr(res, ctx){
   if(pR.length) o.valores.dano=pR[0].v; else if(pcts.length) o.valores.dano=pcts[pcts.length-1].v;
   if(pL.length && pR.length) o.valores.velocidade=pL[0].v;
   // ordem do card: esquerda Vida, Peso, Oxigênio, Torpor; direita Estamina, Comida
-  o._nums=nums.map(z=>z.v);
+  o._nums=nums.map(z=>z.v); o._numsCusto=nums.map(z=>z.cost||0);
   o._ordem=[0,7,3,2,1,4];
   return o;
 }
@@ -587,13 +601,19 @@ function mergeOcr(a,b){
       mine.deduzido = mine.deduzido && c.deduzido;
     }
   }
-  if(o._modo==="cryopod" && b._modo==="cryopod" && (b._nums||[]).length>(o._nums||[]).length){ o._nums=b._nums; o._ordem=b._ordem; for(const k of ["dano","velocidade"]) if(!o.valores[k]&&b.valores[k]) o.valores[k]=b.valores[k]; }
+  if(o._modo==="cryopod" && b._modo==="cryopod"){
+    const na=(o._nums||[]).length, nb=(b._nums||[]).length, sum=a=>(a||[]).reduce((x,y)=>x+y,0);
+    if(nb>na || (nb===na && sum(b._numsCusto)<sum(o._numsCusto))){ o._nums=b._nums; o._numsCusto=b._numsCusto; o._ordem=b._ordem; }
+    for(const k of ["dano","velocidade"]) if(!o.valores[k]&&b.valores[k]) o.valores[k]=b.valores[k];
+  }
   return o;
 }
 function ocrNeedsMore(o){
   if(!o.especie || !o.nivel) return true;
   if(o._modo==="inventario"){ const c=o._cands||{}; return Object.keys(c).length<5 || Object.values(c).some(z=>!z.max.length||z.max[0].cost>0); }
-  return (o._nums||[]).length<5;
+  // card do cryopod: quantos números (fora as %) a espécie mostra
+  let need=6; try{ const sp=o.especie && SPECIES.find(x=>x.n===o.especie); if(sp) need=inputStats(sp).filter(x=>!PERCENT.has(x.i)).length; }catch(e){}
+  return (o._nums||[]).length<need || (o._numsCusto||[]).some(c=>c>0);
 }
 function ocrKey(i){ return {0:"vida",1:"estamina",2:"torpor",3:"oxigenio",4:"comida",7:"peso",8:"dano",9:"velocidade",11:"criacao"}[i]; }
 function ocrColors(L){
@@ -627,14 +647,19 @@ function assignCryopod(o, s, origem, ib){
     prior.forEach((i,k)=>{ if(asg[i]===nums[k]) sc+=1; });
     return sc;
   };
-  // permutações (no máximo 6 números -> 720)
-  const k=Math.min(need.length, nums.length);
-  const perm=(arr,n,cur,used)=>{
-    if(cur.length===n){ const asg={}; cur.forEach((v,j)=>asg[prior[j]]=v); const sc=score(asg); if(!best||sc>best.sc) best={sc,asg}; return; }
-    for(let j=0;j<arr.length;j++){ if(used[j]) continue; used[j]=true; cur.push(arr[j]); perm(arr,n,cur,used); cur.pop(); used[j]=false; }
+  // cada número vai para um status diferente; se faltar número (ex.: comida não lida), qualquer status pode ficar vazio
+  const nn=Math.min(nums.length, need.length);
+  const usedS=new Array(prior.length).fill(false), cur={};
+  const rec=(j)=>{
+    if(j===nn){ const asg={...cur}; const sc=score(asg); if(!best||sc>best.sc) best={sc,asg}; return; }
+    for(let t=0;t<prior.length;t++){ if(usedS[t]) continue; usedS[t]=true; cur[prior[t]]=nums[j]; rec(j+1); delete cur[prior[t]]; usedS[t]=false; }
   };
-  if(k>0) perm(nums,k,[],[]);
-  if(best) for(const [i,v] of Object.entries(best.asg)) o.valores[ocrKey(+i)]=v;
+  if(nn>0) rec(0);
+  if(best){
+    o._incertos=o._incertos||[];
+    for(const [i,v] of Object.entries(best.asg)){ o.valores[ocrKey(+i)]=v;
+      const j=nums.indexOf(v); if(o._numsCusto && o._numsCusto[j]>0) o._incertos.push(+i); }
+  }
   return o;
 }
 
@@ -1312,7 +1337,7 @@ function showOcrLink(){
 function shrink(file){
   return new Promise((res,rej)=>{
     const img=new Image(); const url=URL.createObjectURL(file);
-    img.onload=()=>{ const max=1800; let {width:w,height:h}=img; const k=Math.min(1,max/Math.max(w,h)); w=Math.round(w*k); h=Math.round(h*k);
+    img.onload=()=>{ const max=2400; let {width:w,height:h}=img; const k=Math.min(1,max/Math.max(w,h)); w=Math.round(w*k); h=Math.round(h*k);
       const cv=document.createElement("canvas"); cv.width=w; cv.height=h; cv.getContext("2d").drawImage(img,0,0,w,h);
       cv.toBlob(b=>{ URL.revokeObjectURL(url); b?res(b):rej(new Error("blob")); },"image/jpeg",0.88); };
     img.onerror=()=>{ URL.revokeObjectURL(url); rej(new Error("img")); };
